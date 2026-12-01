@@ -11,6 +11,21 @@
 - XMCP sends declared writes only to the prepare hook. The hook may persist a pending Action and must leave application data untouched. The host's confirmation channel resolves the exact Action and executes its fixed native XCommand. Keep Action bindings and confirmation credentials inside the host.
 - The same per-tool `_timeout_ms` bounds how long XMCP waits for preparation. A timeout, lost response, thrown hook error or unusable projection yields `E_XMCP_EXPOSURE_PREPARATION_UNCERTAIN`. Check the host Action before submitting again. XMCP does not cancel, retry or infer rollback. Preparation may already be durable.
 
+### Larger text exposures
+
+The default string ceiling is 4,000 UTF-16 code units. A closed schema can
+opt in to a larger `_limits._max_string_chars` up to 65,536. Adjust the
+UTF-8 JSON byte budget where needed. Explicit input budgets can reach 32 KiB
+and output budgets can reach 64 KiB. JSON escaping and surrounding fields
+count toward those budgets. Exceeding a bound fails validation. Within the
+configured bound, native projections preserve full string length and apply
+the existing credential and local-path redaction.
+
+Hosts that add their own MCP metadata can use `registry.invokeResult()`
+to retain the validated MCP result without mapping it again. The existing
+`registry.invoke()` still returns the structured projection. Native write
+calls through both methods still return a pending Action.
+
 ## Host composition example
 
 The functions in this example belong to the host. `prepareCatalogAction` maps this fixed target to an existing Action capability and obtains the participant, conversation and delivery identity from trusted host context. It returns a pending record only after reading the Action state. Its public summary contains data intended for the requesting actor.

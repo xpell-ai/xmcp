@@ -71,14 +71,17 @@ export class MCPToolRegistry {
   }
 
   async invoke(name: string, input: unknown, context: XpellMCPToolContext) {
+    return (await this.invokeResult(name, input, context)).structuredContent;
+  }
+
+  async invokeResult(name: string, input: unknown, context: XpellMCPToolContext) {
     const tool = this.sealed ? this.exposures.get(name) : undefined;
     if (!tool) throw new XError("E_XMCP_EXPOSURE_UNAVAILABLE", "Native read operation is unavailable.");
     const actor = readExposureActor(context);
     if (!actor || !hasExposureScope(tool, actor)) {
       throw new XError("E_XMCP_EXPOSURE_FORBIDDEN", `Verified ${tool._effect} actor is required.`);
     }
-    const result = await runExposure(tool, parseExposureInput(tool, input), actor);
-    return result.structuredContent;
+    return runExposure(tool, parseExposureInput(tool, input), actor);
   }
 
   private checkRegistration(name: string): void {

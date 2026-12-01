@@ -3,7 +3,7 @@ import { z } from "zod";
 const MAX_DEPTH = 8;
 const MAX_FIELDS = 32;
 const MAX_ITEMS = 64;
-const MAX_STRING_LENGTH = 4000;
+export const DEFAULT_EXPOSURE_STRING_LENGTH = 4000;
 
 const reserved_fields = new Set([
   "module", "op", "object", "output", "params", "auth", "actor", "actor_id",
@@ -24,13 +24,13 @@ const supported_checks = new Set([
   "number_format", "greater_than", "less_than", "multiple_of",
 ]);
 
-type PayloadLimits = { bytes: number; values: number };
+type PayloadLimits = { bytes: number; values: number; stringLength: number };
 
-export function assertExposureSchema(schema: z.ZodObject, write = false): void {
+export function assertExposureSchema(schema: z.ZodObject, write: boolean, stringLength: number): void {
   try {
     if (!(schema instanceof z.ZodObject) || !hasSupportedChecks(schema, 0)) throw new Error();
     const json = z.toJSONSchema(schema, { io: "input" });
-    if (isClosedJSONSchema(json, 0, write) && Buffer.byteLength(JSON.stringify(json)) <= 16384) return;
+    if (isClosedJSONSchema(json, 0, write, stringLength) && Buffer.byteLength(JSON.stringify(json)) <= 16384) return;
   } catch {
     // Some Zod schemas cannot be represented as the MCP input contract.
   }
@@ -51,23 +51,23 @@ function hasSupportedChecks(schema: unknown, depth: number): boolean {
     schema instanceof z.ZodEnum || schema instanceof z.ZodLiteral || schema instanceof z.ZodNull;
 }
 
-function isClosedJSONSchema(schema: unknown, depth: number, write: boolean): boolean {
+function isClosedJSONSchema(schema: unknown, depth: number, write: boolean, stringLength: number): boolean {
   if (!isPlainRecord(schema) || depth > MAX_DEPTH) return false;
   switch (schema.type) {
     case "object": {
       if (schema.additionalProperties !== false || !isPlainRecord(schema.properties)) return false;
       const fields = Object.entries(schema.properties);
       return fields.length <= MAX_FIELDS && fields.every(([key, child]) =>
-        isExposureField(key, write) && isClosedJSONSchema(child, depth + 1, write)
+        isExposureField(key, write) && isClosedJSONSchema(child, depth + 1, write, stringLength)
       );
     }
     case "array":
-      return isBoundedInteger(schema.maxItems, MAX_ITEMS) && isClosedJSONSchema(schema.items, depth + 1, write);
+      return isBoundedInteger(schema.maxItems, MAX_ITEMS) && isClosedJSONSchema(schema.items, depth + 1, write, stringLength);
     case "string":
-      if (isBoundedInteger(schema.maxLength, MAX_STRING_LENGTH)) return true;
-      if (typeof schema.const === "string") return schema.const.length <= MAX_STRING_LENGTH;
+      if (isBoundedInteger(schema.maxLength, stringLength)) return true;
+      if (typeof schema.const === "string") return schema.const.length <= stringLength;
       return Array.isArray(schema.enum) && schema.enum.length <= MAX_ITEMS &&
-        schema.enum.every((value) => typeof value === "string" && value.length <= MAX_STRING_LENGTH);
+        schema.enum.every((value) => typeof value === "string" && value.length <= stringLength);
     case "boolean":
     case "number":
     case "integer":
@@ -104,7 +104,7 @@ export function isBoundedExposurePayload(value: unknown, limits: PayloadLimits, 
     if (typeof node === "number") return Number.isFinite(node);
     if (typeof node === "string") {
       characters += node.length;
-      return node.length <= MAX_STRING_LENGTH && characters <= limits.bytes;
+      return node.length <= limits.stringLength && characters <= limits.bytes;
     }
     if (typeof node !== "object" || Object.getOwnPropertySymbols(node).length) return false;
     if (Array.isArray(node)) {

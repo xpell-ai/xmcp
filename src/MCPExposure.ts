@@ -2,9 +2,10 @@ import { _x, XError, XModule, type XCommandData } from "@xpell/core";
 import type { StandardSchemaWithJSON } from "@modelcontextprotocol/server";
 import type { z } from "zod";
 import { getXpellMCPRuntimeReadiness } from "./MCPRuntimeReadiness.js";
-import { toMCPToolResult } from "./MCPResultMapper.js";
+import { mapMCPResult } from "./MCPResultMapper.js";
 import {
-  assertExposureSchema, freezeExposurePayload, isBoundedExposurePayload, isBoundedInteger, isPlainRecord,
+  assertExposureSchema, DEFAULT_EXPOSURE_STRING_LENGTH, freezeExposurePayload,
+  isBoundedExposurePayload, isBoundedInteger, isPlainRecord,
 } from "./MCPExposureSchema.js";
 import type { XpellMCPToolContext } from "./MCPToolRegistry.js";
 
@@ -16,6 +17,7 @@ export type XpellMCPExposureLimits = {
   _max_input_values: number;
   _max_output_bytes: number;
   _max_output_values: number;
+  _max_string_chars?: number;
   _timeout_ms: number;
 };
 
@@ -77,25 +79,27 @@ export type XpellMCPDiscoveredOperation = Readonly<{
 const IDENTIFIER = /^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$/;
 const OPERATION = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 export const MAX_EXPOSURES = 64;
-const DEFAULT_LIMITS: XpellMCPExposureLimits = {
+const DEFAULT_LIMITS: Required<XpellMCPExposureLimits> = {
   _max_input_bytes: 4096,
   _max_input_values: 128,
   _max_output_bytes: 16384,
   _max_output_values: 256,
+  _max_string_chars: DEFAULT_EXPOSURE_STRING_LENGTH,
   _timeout_ms: 2000,
 };
-const HARD_LIMITS: XpellMCPExposureLimits = {
-  _max_input_bytes: 16384,
+const HARD_LIMITS: Required<XpellMCPExposureLimits> = {
+  _max_input_bytes: 32768,
   _max_input_values: 512,
   _max_output_bytes: 65536,
   _max_output_values: 1024,
+  _max_string_chars: 65536,
   _timeout_ms: 10000,
 };
 
 export type Exposure = Readonly<XpellMCPExposureDefinition & {
   _groups: readonly string[];
   _tags: readonly string[];
-  _limits: Readonly<XpellMCPExposureLimits>;
+  _limits: Readonly<Required<XpellMCPExposureLimits>>;
   _instance: XModule;
   _method: unknown;
 }>;
@@ -161,16 +165,16 @@ export function prepareExposure(definition: XpellMCPExposureDefinition): Exposur
   const method = instance instanceof XModule && getModuleOperation(instance, _op);
   if (typeof method !== "function") throw new Error("Exposure target is not a loaded module operation.");
 
-  assertExposureSchema(definition._input_schema, _effect === "write");
-  assertExposureSchema(definition._output_schema);
-  if (_effect === "write" && !definition._output_schema.shape._status?.safeParse("pending").success) {
-    throw new Error("Native write exposure requires a pending result schema.");
-  }
   const limits = { ...DEFAULT_LIMITS, ...definition._limits };
   for (const key of Object.keys(limits) as (keyof XpellMCPExposureLimits)[]) {
     if (!isBoundedInteger(limits[key], HARD_LIMITS[key]) || limits[key] === 0) {
       throw new Error("Invalid exposure limit.");
     }
+  }
+  assertExposureSchema(definition._input_schema, _effect === "write", limits._max_string_chars);
+  assertExposureSchema(definition._output_schema, false, limits._max_string_chars);
+  if (_effect === "write" && !definition._output_schema.shape._status?.safeParse("pending").success) {
+    throw new Error("Native write exposure requires a pending result schema.");
   }
   return Object.freeze({
     ...definition,
@@ -247,7 +251,8 @@ function allows(check: () => boolean): boolean {
 }
 
 export function parseExposureInput(tool: Exposure, input: unknown): Payload {
-  const limits = { bytes: tool._limits._max_input_bytes, values: tool._limits._max_input_values };
+  const limits = { bytes: tool._limits._max_input_bytes, values: tool._limits._max_input_values,
+    stringLength: tool._limits._max_string_chars };
   const write = tool._effect === "write";
   try {
     const args = input === undefined ? {} : input;
@@ -364,14 +369,15 @@ function nativeReadFailure(): XError {
 }
 
 function projectExposureResult(tool: Exposure, value: unknown) {
-  const limits = { bytes: tool._limits._max_output_bytes, values: tool._limits._max_output_values };
+  const limits = { bytes: tool._limits._max_output_bytes, values: tool._limits._max_output_values,
+    stringLength: tool._limits._max_string_chars };
   try {
     const projected = tool._project(value);
     if (projected instanceof Promise) void projected.catch(() => undefined);
     if (isBoundedExposurePayload(projected, limits)) {
       const parsed = tool._output_schema.safeParse(projected);
       if (parsed.success && isBoundedExposurePayload(parsed.data, limits)) {
-        const result = toMCPToolResult(parsed.data);
+        const result = mapMCPResult(parsed.data, limits.stringLength);
         const content = result.structuredContent;
         if (isBoundedExposurePayload(content, limits) &&
             tool._output_schema.safeParse(content).success) return { ...result, structuredContent: content };
