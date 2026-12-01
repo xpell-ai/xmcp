@@ -14,7 +14,11 @@ const POSIX_ABSOLUTE_PATH_PATTERN = /(?:^|[\s"'(])\/(?:Users|home|var|private|tm
 const WINDOWS_ABSOLUTE_PATH_PATTERN = /\b[A-Za-z]:\\[^\s"',)]+/g;
 
 export function toMCPToolResult(value: unknown): CallToolResult {
-  const sanitized = sanitizeResult(value);
+  return mapMCPResult(value, MAX_STRING_LENGTH);
+}
+
+export function mapMCPResult(value: unknown, maxStringLength: number): CallToolResult {
+  const sanitized = sanitizeResultWithLimit(value, maxStringLength);
 
   return {
     content: [
@@ -43,7 +47,11 @@ export function toMCPToolError(error: unknown): CallToolResult {
 }
 
 export function sanitizeResult(value: unknown): XpellMCPSanitizedResult {
-  const sanitized = sanitizeValue(value, 0);
+  return sanitizeResultWithLimit(value, MAX_STRING_LENGTH);
+}
+
+function sanitizeResultWithLimit(value: unknown, maxStringLength: number): XpellMCPSanitizedResult {
+  const sanitized = sanitizeValue(value, 0, maxStringLength);
 
   if (isRecord(sanitized)) {
     return sanitized;
@@ -77,12 +85,12 @@ export function sanitizeError(error: unknown): XpellMCPSanitizedResult {
   };
 }
 
-function sanitizeValue(value: unknown, depth: number): unknown {
+function sanitizeValue(value: unknown, depth: number, maxStringLength: number): unknown {
   if (depth > MAX_DEPTH) return "[max-depth]";
   if (value === null || value === undefined) return value;
 
   if (typeof value === "string") {
-    return redactString(value);
+    return redactString(value, maxStringLength);
   }
 
   if (typeof value === "number" || typeof value === "boolean") {
@@ -100,11 +108,11 @@ function sanitizeValue(value: unknown, depth: number): unknown {
   if (Array.isArray(value)) {
     return value
       .slice(0, MAX_ARRAY_ITEMS)
-      .map((item) => sanitizeValue(item, depth + 1));
+      .map((item) => sanitizeValue(item, depth + 1, maxStringLength));
   }
 
   if (!isRecord(value)) {
-    return redactString(String(value));
+    return redactString(String(value), maxStringLength);
   }
 
   const out: Record<string, unknown> = {};
@@ -120,7 +128,7 @@ function sanitizeValue(value: unknown, depth: number): unknown {
       continue;
     }
 
-    const sanitized = sanitizeValue(item, depth + 1);
+    const sanitized = sanitizeValue(item, depth + 1, maxStringLength);
     if (sanitized !== undefined) {
       out[key] = sanitized;
     }
@@ -129,9 +137,9 @@ function sanitizeValue(value: unknown, depth: number): unknown {
   return out;
 }
 
-function redactString(value: string): string {
-  const trimmed = value.length > MAX_STRING_LENGTH
-    ? value.slice(0, MAX_STRING_LENGTH) + "...[truncated]"
+function redactString(value: string, maxStringLength = MAX_STRING_LENGTH): string {
+  const trimmed = value.length > maxStringLength
+    ? value.slice(0, maxStringLength) + "...[truncated]"
     : value;
 
   return trimmed

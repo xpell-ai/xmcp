@@ -85,6 +85,46 @@ class TestCatalog extends HiddenCatalogMethods {
   }
 }
 
+test("native exposure opts into larger text while keeping prepare-only writes and byte bounds", async (t) => {
+  const { module } = await fixture(t);
+  const registry = new MCPToolRegistry();
+  const input = z.strictObject({ text: z.string().min(1).max(32000) });
+  const output = z.strictObject({ _status: z.literal("pending"), text: z.string().max(32000) });
+  const definition = {
+    _name: "catalog_large_proposal",
+    _module: MODULE,
+    _op: "change-catalog",
+    _effect: "write",
+    _permission: "runtime:write",
+    _description: "Prepare a bounded long text proposal.",
+    _input_schema: input,
+    _output_schema: output,
+    _authorize: () => true,
+    _prepare: ({ _arguments }: XpellMCPWritePreparationInput) => ({
+      _state: "pending", _status: "pending", text: _arguments.text,
+    } as const),
+    _project: (proposal: unknown) => {
+      const { _status, text } = proposal as { _status: string; text: string };
+      return { _status, text };
+    },
+  } as const;
+  assert.throws(() => registry.expose(definition), /strict, bounded/);
+  registry.expose({
+    ...definition, _limits: { _max_input_bytes: 32768, _max_output_bytes: 32768, _max_string_chars: 32000 },
+  });
+  registry.seal();
+  const context = { _auth: { ...actor()._auth, scope: "xpell:write" } };
+  const text = "A realistic instruction with examples, Unicode: café 🔭.\n".repeat(450);
+  const result = await registry.invokeResult(definition._name, { text }, context);
+  assert.deepEqual(result.structuredContent, { _status: "pending", text });
+  const [content] = result.content;
+  assert(content?.type === "text");
+  assert.equal(JSON.parse(content.text).text, text);
+  await assert.rejects(registry.invoke(definition._name, { text: "🔭".repeat(9000) }, context),
+    errorCode("E_XMCP_EXPOSURE_INPUT"));
+  assert.equal(module.calls.length, 0);
+});
+
 class TestReadAuth extends XModule {
   constructor() {
     super({ _name: "xauth" });
